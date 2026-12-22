@@ -4,8 +4,7 @@ import Observation
 /// Which app was in front, and until when: a copy is noticed a moment after it happens, and the user may have switched away.
 public struct FrontApps: Sendable {
     public private(set) var current: ClipItem.Source?
-    private var previous: ClipItem.Source?
-    private var changedAt = Date.distantPast
+    private var left: [(app: ClipItem.Source?, at: Date)] = []
     /// Longer than the time between two looks at the clipboard.
     static let memory: TimeInterval = 1.5
 
@@ -13,17 +12,16 @@ public struct FrontApps: Sendable {
 
     public mutating func switched(to app: ClipItem.Source?, at date: Date) {
         guard app != current else { return }
-        previous = current
+        left.removeAll { date.timeIntervalSince($0.at) >= Self.memory }
+        left.append((current, date))
         current = app
-        changedAt = date
     }
 
     /// True when the copy may have come from an excluded app.
     public func mayBeFrom(_ excluded: [ClipSettings.App], at date: Date) -> Bool {
         let ids = Set(excluded.map(\.id))
         if let current, ids.contains(current.id) { return true }
-        if let previous, ids.contains(previous.id), date.timeIntervalSince(changedAt) < Self.memory { return true }
-        return false
+        return left.contains { $0.app.map { ids.contains($0.id) } == true && date.timeIntervalSince($0.at) < Self.memory }
     }
 }
 
@@ -47,6 +45,7 @@ public struct FrontApps: Sendable {
         lastCount = board.changeCount
         front = FrontApps(current: Self.source(NSWorkspace.shared.frontmostApplication))
         updateAccess()
+        history.resumed = { [weak self] in self?.ignoreCurrent() }
     }
 
     public func start() {
@@ -78,6 +77,8 @@ public struct FrontApps: Sendable {
     /// Records the clipboard if it changed since the last look.
     public func look(at date: Date = Date()) {
         guard board.changeCount != lastCount else { return }
+        // Some apps empty the clipboard first and fill it a moment later, without changing the counter again
+        if !history.settings.paused, board.types?.isEmpty != false { return }
         lastCount = board.changeCount
         updateAccess()
         // Copies made while paused are never recorded, not even after resuming.

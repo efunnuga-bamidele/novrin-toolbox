@@ -9,6 +9,10 @@ import Observation
     /// Something the user should know, such as a history that could not be saved.
     public var problem: String?
 
+    /// Called when recording resumes after a pause.
+    @ObservationIgnored var resumed: (() -> Void)?
+    /// Each item's text without case and accents, which makes searching fast.
+    @ObservationIgnored private var folded: [UUID: Data] = [:]
     @ObservationIgnored private let folder: AppFolder
     @ObservationIgnored private let blobs: AppFolder
     @ObservationIgnored private let itemStore: JSONStore<[ClipItem]>
@@ -46,25 +50,32 @@ import Observation
             case .value(let saved): settings = saved
             case .missing: break
             case .damaged:
-                settings.paused = true                    // the list of excluded apps is lost, so do not record until the user looks
+                settings = .unknown
+                saveSettings()                            // or the next launch would find no file and record again
                 problem = "Clip's settings were damaged and have been reset. Check the excluded apps, then resume."
             }
         } catch {
             maySaveSettings = false
-            settings.paused = true
+            settings = .unknown
             problem = "Clip's settings could not be read, so Clip is paused. \(error.localizedDescription)"
         }
         do {
             switch try itemStore.load() {
             case .value(let saved): items = saved; removeStrayBlobs()
             case .missing: break
-            case .damaged(let kept): problem = "The clipboard history was damaged. A new one was started; the old file is kept as \(kept.lastPathComponent)."
+            case .damaged(let kept):
+                // Its pictures go with it; left in place they would be cleared away as strays
+                if FileManager.default.fileExists(atPath: blobs.url.path) {
+                    try FileManager.default.moveItem(at: blobs.url, to: folder.file(kept.lastPathComponent + "-data"))
+                }
+                problem = "The clipboard history was damaged. A new one was started; the old file is kept as \(kept.lastPathComponent)."
             }
         } catch {
             maySaveItems = false
             problem = "The clipboard history could not be read, so new items are not saved. \(error.localizedDescription)"
         }
         prune()
+        warm()
     }
 
     // MARK: Adding
@@ -94,8 +105,9 @@ import Observation
         }
         items.insert(ClipItem(id: id, kind: captured.kind, text: captured.text, files: captured.files, blob: blob, bytes: captured.bytes,
                               digest: digest, source: source, copiedAt: now(), pinned: false), at: 0)
-        prune()
+        trim()
         save()
+        warm()
     }
 
     public func data(of item: ClipItem) -> Data? { item.blob.flatMap { try? Data(contentsOf: blobs.file($0)) } }
@@ -105,13 +117,44 @@ import Observation
 
     /// Pinned items first, then the newest. Every word has to appear, in the content or the app's name; case and accents do not matter.
     public func find(_ query: String = "", kind: ClipKind? = nil, pinnedOnly: Bool = false) -> [ClipItem] {
-        let words = query.split(whereSeparator: \.isWhitespace)
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        let folded = words.map(Self.fold)
         let found = items.filter { item in
-            (kind == nil || item.kind == kind) && (!pinnedOnly || item.pinned) && words.allSatisfy { word in
-                [item.text, item.source?.name ?? ""].contains { $0.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+            (kind == nil || item.kind == kind) && (!pinnedOnly || item.pinned) && zip(words, folded).allSatisfy { word, bytes in
+                Self.contains(bytes, in: searchable(item)) || item.source?.name.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) != nil
             }
         }
         return found.filter(\.pinned) + found.filter { !$0.pinned }
+    }
+
+    private nonisolated static func fold(_ s: String) -> Data { Data(s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).utf8) }
+
+    private nonisolated static func contains(_ word: Data, in text: Data) -> Bool {
+        text.withUnsafeBytes { t in word.withUnsafeBytes { w in
+            guard let a = t.baseAddress, let b = w.baseAddress else { return w.isEmpty }
+            return memmem(a, t.count, b, w.count) != nil
+        } }
+    }
+
+    private func searchable(_ item: ClipItem) -> Data {
+        if let ready = folded[item.id] { return ready }
+        let made = Self.fold(item.text)
+        folded[item.id] = made
+        return made
+    }
+
+    /// Prepares texts for searching in the background, so the first search does not wait for all of them.
+    private func warm() {
+        let new = items.filter { folded[$0.id] == nil }.map { ($0.id, $0.text) }
+        guard !new.isEmpty else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            let made = Dictionary(uniqueKeysWithValues: new.map { ($0.0, Self.fold($0.1)) })
+            await self?.keep(made)
+        }
+    }
+
+    private func keep(_ made: [UUID: Data]) {
+        for id in items.map(\.id) where folded[id] == nil { folded[id] = made[id] }
     }
 
     // MARK: Changing
@@ -119,7 +162,13 @@ import Observation
     public func setPinned(_ pinned: Bool, _ id: UUID) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         items[i].pinned = pinned
-        prune()
+        if !pinned {
+            // Its age and place start again, or unpinning something old would delete it on the spot
+            var item = items.remove(at: i)
+            item.copiedAt = now()
+            items.insert(item, at: 0)
+        }
+        trim()
         save()
     }
 
@@ -143,16 +192,24 @@ import Observation
     }
 
     public func update(_ change: (inout ClipSettings) -> Void) {
+        let wasPaused = settings.paused
         change(&settings)
-        prune()
-        save()
+        if wasPaused, !settings.paused { resumed?() }
+        if trim() { save() }
+        saveSettings()
+    }
+
+    private func saveSettings() {
         guard maySaveSettings else { return }
         let store = settingsStore, value = settings
         write { try store.save(value) }
     }
 
     /// Drops what is too old or over the limits. Pinned items always stay.
-    public func prune() {
+    public func prune() { if trim() { save() } }
+
+    @discardableResult private func trim() -> Bool {
+        let before = items.count
         if settings.keepDays > 0 {
             let oldest = now().addingTimeInterval(-Double(settings.keepDays) * 86400)
             remove { !$0.pinned && $0.copiedAt < oldest }
@@ -165,11 +222,16 @@ import Observation
             text += item.text.utf8.count
             return count > settings.limit || (count > 1 && (total > Self.maxTotal || text > Self.maxTotalText))
         }
+        return items.count != before
     }
 
     private func remove(where gone: (ClipItem) -> Bool) {
         var kept: [ClipItem] = [], names: [URL] = []
-        for item in items { if gone(item) { if let b = item.blob { names.append(blobs.file(b)) } } else { kept.append(item) } }
+        for item in items {
+            guard gone(item) else { kept.append(item); continue }
+            folded[item.id] = nil
+            if let blob = item.blob { names.append(blobs.file(blob)) }
+        }
         guard kept.count != items.count else { return }
         items = kept
         let doomed = names

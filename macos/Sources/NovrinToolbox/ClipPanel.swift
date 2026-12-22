@@ -33,6 +33,7 @@ import SwiftUI
 
     func show() {
         tool.refreshPermissions()
+        tool.monitor.look()             // a copy made just now belongs in the list
         tool.history.prune()
         model.reset()
         let mouse = NSEvent.mouseLocation
@@ -65,8 +66,7 @@ import SwiftUI
         case (36, .shift): if let item = model.selected { choose(item, plain: true) }
         case (51, .command): model.deleteSelected()
         case (_, .command):
-            let key = event.charactersIgnoringModifiers ?? ""
-            if key == "p" { model.pinSelected() } else if let n = Int(key), (1...9).contains(n) {
+            if event.commandKey == "p" { model.pinSelected() } else if let n = event.digit {
                 if model.results.indices.contains(n - 1) { choose(model.results[n - 1], plain: false) }
             } else { return false }
         default: return false
@@ -75,53 +75,36 @@ import SwiftUI
     }
 }
 
+private extension NSEvent {
+    /// The letter with ⌘ held, which is a Latin one on Russian, Greek and similar keyboards too.
+    var commandKey: String { (characters ?? "").lowercased() }
+    /// 1 to 9 by the key's place, since French keyboards need ⇧ for digits, or by the character on a number pad.
+    var digit: Int? {
+        if let i = [18, 19, 20, 21, 23, 22, 26, 28, 25].firstIndex(of: Int(keyCode)) { return i + 1 }
+        return Int(commandKey).flatMap { (1...9).contains($0) ? $0 : nil }
+    }
+}
+
 final class KeyPanel: NSPanel {
     var onKey: ((NSEvent) -> Bool)?
     override var canBecomeKey: Bool { true }
 
+    /// While an input method is composing (Chinese, Japanese, accents), the keys belong to it.
+    private var composing: Bool { (firstResponder as? NSTextView)?.hasMarkedText() ?? false }
+
     override func sendEvent(_ event: NSEvent) {
-        // While an input method is composing (Chinese, Japanese, accents), the keys belong to it
-        let composing = (firstResponder as? NSTextView)?.hasMarkedText() ?? false
         if event.type == .keyDown, !composing, onKey?(event) == true { return }
         super.sendEvent(event)
     }
 
     /// ⌘ keys arrive here first. A borderless panel has no menu to give text fields ⌘A, ⌘C, ⌘V and ⌘X.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if composing { return super.performKeyEquivalent(with: event) }
         if onKey?(event) == true { return true }
         let actions: [String: Selector] = ["a": #selector(NSText.selectAll(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)), "x": #selector(NSText.cut(_:))]
         if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-           let action = actions[event.charactersIgnoringModifiers ?? ""], firstResponder?.tryToPerform(action, with: nil) == true { return true }
+           let action = actions[event.commandKey], firstResponder?.tryToPerform(action, with: nil) == true { return true }
         return super.performKeyEquivalent(with: event)
-    }
-}
-
-@MainActor @Observable final class ClipPanelModel {
-    var query = "" { didSet { if query != oldValue { selection = 0; message = nil } } }
-    var selection = 0
-    var message: String?
-    /// Changes each time the panel opens, which puts the cursor back in the search field.
-    private(set) var opened = 0
-    private let history: ClipHistory
-
-    init(history: ClipHistory) { self.history = history }
-
-    var results: [ClipItem] { history.find(query) }
-    var selected: ClipItem? { let r = results; return r.indices.contains(selection) ? r[selection] : r.last }
-    var isEmpty: Bool { history.items.isEmpty }
-    func image(_ item: ClipItem) -> URL? { history.imageURL(of: item) }
-
-    func reset() { query = ""; selection = 0; message = nil; opened += 1 }
-    func move(_ by: Int) { selection = min(max(selection + by, 0), max(results.count - 1, 0)) }
-    func pinSelected() {
-        guard let item = selected else { return }
-        history.setPinned(!item.pinned, item.id)
-        selection = results.firstIndex { $0.id == item.id } ?? 0          // it moved; keep it selected
-    }
-    func deleteSelected() {
-        guard let item = selected else { return }
-        history.delete(item.id)
-        move(0)
     }
 }
 
@@ -131,7 +114,7 @@ struct ClipPanelView: View {
     @FocusState private var searching: Bool
 
     var body: some View {
-        let results = model.results
+        let results = model.results, selected = model.selected?.id
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Tone.secondary).accessibilityHidden(true)
@@ -151,7 +134,7 @@ struct ClipPanelView: View {
                     ScrollView {
                         LazyVStack(spacing: 4) {
                             ForEach(Array(results.enumerated()), id: \.element.id) { index, item in
-                                row(item, index: index, on: item.id == model.selected?.id)
+                                row(item, index: index, on: item.id == selected)
                             }
                         }
                         .padding(8)

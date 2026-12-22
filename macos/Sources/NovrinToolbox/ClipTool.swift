@@ -11,6 +11,7 @@ import Observation
     private(set) var shortcutWorks = true
     /// Whether macOS lets Toolbox press ⌘V in other apps.
     private(set) var mayPaste = AXIsProcessTrusted()
+    @ObservationIgnored private var hourly: Timer?
     @ObservationIgnored private let board: NSPasteboard
     @ObservationIgnored private lazy var panel = ClipPanelController(tool: self)
 
@@ -22,11 +23,13 @@ import Observation
 
     func start() {
         monitor.start()
+        hourly = .scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.history.prune() } }
         shortcutWorks = HotKeys.shared.set(history.settings.shortcut, for: "clip") { [weak self] in self?.panel.toggle() }
     }
 
     func stop() {
         monitor.stop()
+        hourly?.invalidate()
         history.flush()
     }
 

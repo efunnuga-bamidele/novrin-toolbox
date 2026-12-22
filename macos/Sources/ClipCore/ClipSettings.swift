@@ -29,6 +29,16 @@ public struct ClipSettings: Codable, Equatable, Sendable {
 
     public init() {}
 
+    /// What stands in for settings that could not be read. It records nothing, because the list of excluded apps
+    /// is lost, and keeps as much as possible, because the real limits are not known.
+    static var unknown: ClipSettings {
+        var s = ClipSettings()
+        s.paused = true
+        s.keepDays = 0
+        s.limit = limits.max()!
+        return s
+    }
+
     /// A setting that a file from an older version lacks keeps its default.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

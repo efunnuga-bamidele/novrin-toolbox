@@ -68,7 +68,8 @@ struct RootView: View {
         clip.start()
         let event = NSAppleEventManager.shared().currentAppleEvent
         let atLogin = event?.eventID == kAEOpenApplication && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
-        if !atLogin { showWindow() }
+        if clip.history.problem != nil { navigation.section = "clip" }
+        if !atLogin || clip.history.problem != nil { showWindow() }
         #if DEBUG
         if ProcessInfo.processInfo.environment["NOVRIN_PANEL"] != nil { clip.openPanel() }
         #endif

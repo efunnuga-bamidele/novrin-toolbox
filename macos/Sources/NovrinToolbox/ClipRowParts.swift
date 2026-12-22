@@ -17,7 +17,7 @@ struct ClipMeta: View {
     var body: some View {
         HStack(spacing: 4) {
             if let app = item.source?.name { Text(app).lineLimit(1); Text("·") }
-            Text(item.copiedAt, format: .relative(presentation: .named)).lineLimit(1)
+            TimelineView(.periodic(from: .now, by: 10)) { _ in Text(item.copiedAt, format: .relative(presentation: .named)).lineLimit(1) }
         }
         .font(.system(size: 11))
     }

@@ -133,13 +133,74 @@ import Testing
         try rig.folder.write(Data("[{".utf8), to: "history.json")
         rig.history = rig.reopen()
         #expect(rig.history.items.isEmpty && rig.history.problem != nil)
-        #expect(rig.blobNames().count == 1)
+        // Still there after new copies and another launch, beside the damaged file
+        rig.add("new")
+        rig.history.flush()
+        rig.history = rig.reopen()
+        rig.history.flush()
+        let kept = try FileManager.default.subpathsOfDirectory(atPath: rig.folder.url.path).filter { $0.hasSuffix(".png") }
+        #expect(kept.count == 1 && kept[0].contains("damaged"))
     }
 
     @Test func damagedSettingsPauseRecording() throws {
         let rig = Rig(); defer { rig.done() }
         try rig.folder.write(Data("nope".utf8), to: "settings.json")
         #expect(rig.history.settings.paused && rig.history.problem != nil)
+        rig.history.flush()
+        #expect(rig.reopen().settings.paused)
+    }
+
+    @Test func damagedSettingsNeverDeleteHistory() throws {
+        let rig = Rig(); defer { rig.done() }
+        rig.history.update { $0.keepDays = 0 }
+        rig.history.add(Captured(kind: .image, text: "Image", data: Rig.png()), from: nil)
+        rig.history.flush()
+        rig.time += 60 * 86400
+        try rig.folder.write(Data("nope".utf8), to: "settings.json")
+        rig.history = rig.reopen()
+        rig.history.update { $0.paused = false }
+        #expect(rig.history.items.count == 1 && rig.blobNames().count == 1)
+    }
+
+    @Test func unpinningSomethingOldKeepsIt() {
+        let rig = Rig(); defer { rig.done() }
+        rig.add("old")
+        rig.history.setPinned(true, rig.history.items[0].id)
+        rig.time += 60 * 86400
+        rig.history.setPinned(false, rig.history.items[0].id)
+        #expect(rig.history.items.map(\.text) == ["old"])
+    }
+
+    @Test func expiredTextLeavesTheDisk() throws {
+        let rig = Rig(); defer { rig.done() }
+        rig.add("expired text")
+        rig.time += 31 * 86400
+        rig.history.prune()
+        rig.history.flush()
+        #expect(try !String(contentsOf: rig.folder.file("history.json"), encoding: .utf8).contains("expired text"))
+    }
+
+    @Test func searchStaysFastWithLongTexts() {
+        let rig = Rig(); defer { rig.done() }
+        rig.history.update { $0.limit = 500 }
+        for i in 0..<100 { rig.add("\(i) " + String(repeating: "Łorem ipsum dolor ", count: 1000)) }
+        _ = rig.history.find("first")
+        let took = ContinuousClock().measure { for _ in 0..<10 { _ = rig.history.find("not there") } }
+        #expect(took < .milliseconds(500), "\(took)")
+    }
+
+    @Test func thePanelStaysStillWhileChoosing() {
+        let rig = Rig(); defer { rig.done() }
+        for t in ["a", "b", "c"] { rig.add(t) }
+        let model = ClipPanelModel(history: rig.history)
+        model.reset()
+        model.move(1)
+        rig.add("arrived late")
+        #expect(model.selected?.text == "b")
+        model.pinSelected()
+        #expect(model.selected?.text == "b" && model.selected?.pinned == true)
+        model.deleteSelected()
+        #expect(!rig.history.items.contains { $0.text == "b" } && rig.history.items.count == 3)
     }
 
     @Test func anUnreadableHistoryIsNotOverwritten() throws {
@@ -198,6 +259,36 @@ import Testing
         rig.copy("while paused"); m.look()
         rig.history.update { $0.paused = false }
         m.look()
+        #expect(rig.history.items.isEmpty)
+    }
+
+    @Test func aCopyMadeJustBeforeResumingIsNotRecorded() {
+        let rig = Rig(); defer { rig.done() }
+        let m = monitor(rig, front: notes)
+        rig.history.update { $0.paused = true }
+        rig.copy("while paused")
+        rig.history.update { $0.paused = false }
+        m.look()
+        #expect(rig.history.items.isEmpty)
+        rig.copy("after"); m.look()
+        #expect(rig.history.items.map(\.text) == ["after"])
+    }
+
+    @Test func aCopyInTwoStepsIsStillRecorded() {
+        let rig = Rig(); defer { rig.done() }
+        let m = monitor(rig, front: notes)
+        rig.board.clearContents(); m.look()
+        rig.board.setString("late", forType: .string); m.look()
+        #expect(rig.history.items.map(\.text) == ["late"])
+    }
+
+    @Test func remembersEveryAppSinceTheLastLook() {
+        let rig = Rig(); defer { rig.done() }
+        let m = monitor(rig, front: vault), t = Date()
+        rig.copy("secret")
+        m.front.switched(to: notes, at: t)
+        m.front.switched(to: .init(id: "com.apple.Safari", name: "Safari"), at: t + 0.1)
+        m.look(at: t + 0.3)
         #expect(rig.history.items.isEmpty)
     }
 
