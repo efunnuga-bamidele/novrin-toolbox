@@ -7,10 +7,12 @@ let package = Package(
     dependencies: [.package(path: "../../novrin-kit")],
     targets: [
         .target(name: "ClipCore", dependencies: [.product(name: "NovrinKit", package: "novrin-kit")]),
+        .target(name: "CalcCore", dependencies: [.product(name: "NovrinKit", package: "novrin-kit")]),
         .executableTarget(name: "NovrinToolbox", dependencies: [
-            "ClipCore", .product(name: "NovrinKit", package: "novrin-kit"), .product(name: "NovrinUI", package: "novrin-kit"),
+            "ClipCore", "CalcCore", .product(name: "NovrinKit", package: "novrin-kit"), .product(name: "NovrinUI", package: "novrin-kit"),
         ]),
         .testTarget(name: "ClipCoreTests", dependencies: ["ClipCore"]),
+        .testTarget(name: "CalcCoreTests", dependencies: ["CalcCore"]),
     ],
     swiftLanguageModes: [.v6]
 )
