@@ -71,7 +71,13 @@ public struct CableForm: Codable, Equatable, Sendable {
     public func sizing() throws -> SizeAnswer {
         let q = try question(), most = try Field.percent(percent), fuse = try Field.fuse(fuse)
         var typed: [String: Double] = [:]
-        for s in sizes { if let text = limits[limitKey(s)], !Field.isEmpty(text) { typed[s.name] = try Field.limit(text) } }
+        for s in sizes {
+            guard let text = limits[limitKey(s)], !Field.isEmpty(text) else { continue }
+            let limit = try Field.limit(text), rough = Conductor(circuit: q.circuit, metal: q.metal, laying: q.laying, area: s.area, temperature: q.temperature).heatGuard
+            // Far above anything published for this size: a slip, such as 270 for 27
+            guard limit <= rough * (s.area < 1 ? 6 : 3.5) else { throw CalcError("Allowed current of \(s.name): \(Rounded.up(limit)) A is far more than such a cable carries. Please check it.") }
+            typed[s.name] = limit
+        }
         return try SizeAnswer(q, sizes: sizes, percent: most, fuse: fuse) { typed[$0.name] }
     }
 }
@@ -106,10 +112,27 @@ public struct LoadForm: Codable, Equatable, Sendable {
 public enum Field {
     static func isEmpty(_ s: String) -> Bool { s.allSatisfy(\.isWhitespace) }
 
+    /// `1.500` is 1.5 here and 1500 in many countries. In a field nobody would see which one was taken.
+    private static func checkDots(_ s: String) throws {
+        for n in s.split(whereSeparator: { !($0.isASCII && $0.isNumber || $0 == "." || $0 == ",") }) {
+            let p = n.split(separator: ".", omittingEmptySubsequences: false)
+            guard p.count == 2, (1...3).contains(p[0].count), !p[0].hasPrefix("0"), !p[0].contains(","), p[1].count == 3, p[1].last == "0", !p[1].contains(",") else { continue }
+            throw CalcError("“\(n)” is not clear. Write \(p[0])\(p[1]), or \((try? Written(.exact(Fraction(decimal: String(n)))).plain) ?? "") with fewer zeros.")
+        }
+    }
+    private static func quantity(_ s: String, plain: String?) throws -> (value: Value, used: [Unit]) {
+        try checkDots(s)
+        return try Calculator.quantity(s, plain: plain.map(Units.si))
+    }
+    /// `3x16 A` is what a fuse for three phases is called. It is 16 A in each line, not 48 A.
+    private static func checkLines(_ name: String, _ s: String) throws {
+        if s.contains(where: { "xX×".contains($0) }) { throw CalcError("\(name): write the current of one line, as in 16 A\(name == "Load" ? ", or the whole power, as in 3 kW" : "").") }
+    }
+
     private static func read(_ name: String, _ text: String, plain: String?, _ kind: Kind, _ range: ClosedRange<Double>, _ unit: String, per: Double = 1) throws -> Double {
         guard !isEmpty(text) else { throw CalcError("\(name): this is empty.") }
         do {
-            let v = try Calculator.quantity(text, plain: plain.map(Units.si)).value
+            let v = try quantity(text, plain: plain).value
             guard v.kind == kind, !v.isPercent else { throw CalcError("this needs \(unit).") }
             return try check(v.number.double / per, range, unit)
         } catch let e as CalcError { throw CalcError("\(name): \(e.message)") }
@@ -124,8 +147,8 @@ public enum Field {
 
     public static func voltage(_ s: String) throws -> Double { try read("Voltage", s, plain: "V", .voltage, 1...1500, "V") }
     public static func length(_ s: String) throws -> Double { try read("Length", s, plain: "m", .length, 0.01...10_000, "m") }
-    public static func limit(_ s: String) throws -> Double { try read("Allowed current", s, plain: "A", .current, 0.1...10_000, "A") }
-    public static func fuse(_ s: String) throws -> Double? { isEmpty(s) ? nil : try read("Fuse", s, plain: "A", .current, 0.1...10_000, "A") }
+    public static func limit(_ s: String) throws -> Double { try checkLines("Allowed current", s); return try read("Allowed current", s, plain: "A", .current, 0.1...10_000, "A") }
+    public static func fuse(_ s: String) throws -> Double? { try checkLines("Fuse", s); return isEmpty(s) ? nil : try read("Fuse", s, plain: "A", .current, 0.1...10_000, "A") }
     public static func hours(_ s: String) throws -> Double { try read("Hours a day", s, plain: "h", .time, 0...24, "h", per: 3600) }
 
     public static func power(_ s: String) throws -> Double {
@@ -142,7 +165,7 @@ public enum Field {
     static func share(_ name: String, _ s: String, _ range: ClosedRange<Double>) throws -> Double {
         guard !isEmpty(s) else { throw CalcError("\(name): this is empty.") }
         do {
-            let v = try Calculator.quantity(s, plain: nil).value
+            let v = try quantity(s, plain: nil).value
             guard v.kind == .none else { throw CalcError("this needs a percentage.") }
             // Is 1 one percent, or everything?
             if !v.isPercent, v.number.double <= 1 { throw CalcError("add %, as in 80 %.") }
@@ -156,7 +179,7 @@ public enum Field {
     public static func powerFactor(_ s: String) throws -> Double? {
         guard !isEmpty(s) else { return nil }
         do {
-            let v = try Calculator.quantity(s, plain: nil).value
+            let v = try quantity(s, plain: nil).value
             guard v.kind == .none || v.kind == Kind(apparent: -1) else { throw CalcError("this is a plain number.") }
             return try check(v.number.double, 0.1...1, "")
         } catch let e as CalcError { throw CalcError("Power factor: \(e.message.replacingOccurrences(of: " .", with: "."))") }
@@ -165,6 +188,7 @@ public enum Field {
     public static func temperature(_ s: String) throws -> Double {
         guard !isEmpty(s) else { throw CalcError("Conductor temperature: this is empty.") }
         do {
+            try checkDots(s)
             var reader = try LineReader(s)
             let (v, target) = try reader.line()
             guard target == nil, v.isPoint || v.kind == .none && !v.isPercent else { throw CalcError("this needs °C or °F.") }
@@ -175,11 +199,15 @@ public enum Field {
 
     public static func load(_ s: String, isDC: Bool) throws -> Load {
         guard !isEmpty(s) else { throw CalcError("Load: this is empty.") }
+        try checkLines("Load", s)
         if usesHorsepower(s) { throw horsepower("Load") }
         do {
-            let v = try Calculator.quantity(s, plain: nil).value, x = v.number.double
+            let (v, used) = try quantity(s, plain: nil), x = v.number.double
             switch v.kind {
-            case .current: return .current(try check(x, 0.001...100_000, "A"))
+            case .current:
+                // 3 kW / 230 V forgets the power factor, the √3 and the voltage that is lost
+                guard !used.contains(where: { $0.kind.kg != 0 && $0.kind.A == 0 }) else { throw CalcError("write the power itself, as in 3 kW. Calc works out the current.") }
+                return .current(try check(x, 0.001...100_000, "A"))
             case .power: return .power(try check(x, 0.01...1e9, "W"))
             case .apparentPower:
                 guard !isDC else { throw CalcError("DC has no VA. Write W.") }

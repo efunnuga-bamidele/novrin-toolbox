@@ -6,11 +6,13 @@ import NovrinKit
 
 /// `NOVRIN_DEMO=1`, `NOVRIN_SNAPSHOT=out.png` and `NOVRIN_SELFTEST=<empty folder>`: invented data in a folder of their own, a clipboard of
 /// their own, no global shortcut and no menu-bar icon, so that a real Toolbox can run at the same time and nothing of it is touched.
+/// With `NOVRIN_DATA` as well, that folder is used, and invented data is added only when it is new.
 @MainActor enum Demo {
     private static let environment = ProcessInfo.processInfo.environment
     static let folder: AppFolder? = {
         if let test = environment["NOVRIN_SELFTEST"] { return AppFolder(url: URL(fileURLWithPath: test, isDirectory: true)) }
         guard environment["NOVRIN_DEMO"] != nil || environment["NOVRIN_SNAPSHOT"] != nil else { return nil }
+        if environment["NOVRIN_DATA"]?.isEmpty == false { return AppFolder(app: "Novrin Toolbox") }
         return AppFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("novrin-toolbox-demo-\(getpid())", isDirectory: true))
     }()
     static let board = NSPasteboard(name: .init("org.novrin.toolbox.demo.\(getpid())"))
@@ -18,9 +20,10 @@ import NovrinKit
     /// Whether this is such a run. Clip then watches only the clipboard above.
     static func start(_ app: AppDelegate) -> Bool {
         guard folder != nil else { return false }
+        let isNew = app.clip.history.items.isEmpty && app.calc.book.lines.isEmpty
         app.clip.monitor.start()
         if environment["NOVRIN_SELFTEST"] != nil { SelfTest.run(app); return true }
-        fill(app)
+        if isNew { fill(app) }
         if let path = environment["NOVRIN_SNAPSHOT"] { snapshot(app, path) } else { app.window.makeKeyAndOrderFront(nil); NSApp.setActivationPolicy(.regular) }
         return true
     }

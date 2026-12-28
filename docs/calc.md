@@ -9,7 +9,7 @@ Not in this version: complex numbers, money, dates, plotting, short-circuit and 
 These come before every feature.
 
 1. **No answer rather than a wrong or doubtful one.** A line that can be read in two ways is refused, with both ways written out.
-2. **Every electrical answer leans to the safe side.** Where a value is not known, the worse one is taken. Drops, currents and energy are rounded up, never down.
+2. **Every electrical answer leans to the safe side.** Where a value is not known, the worse one is taken. Drops, currents and energy are rounded up, never down, also in the steps shown.
 3. **A voltage-drop answer never looks like permission.** Whether a cable gets too hot depends on tables of each country that are protected and that Calc does not have. Until the user typed the allowed current of a size, the answer says "not checked".
 4. **Calc's own rough heat guard can only make a cable bigger.** It never says that a cable is good.
 5. **An answer belongs to what is in the fields now.** When a field cannot be read, the answer goes away; an old one never stays.
@@ -18,25 +18,37 @@ These come before every feature.
 ## Calculator
 
 ### Numbers
-Fractions of whole numbers of any length, so `0.1 + 0.2` is `0.3` and `1/3 * 3` is `1`. Only π, roots that do not come out even, and functions such as `sin` use ordinary floating point (about 15 digits). An answer that is not shown in full has `≈` before it and 10 digits.
+Fractions of whole numbers of any length, so `0.1 + 0.2` is `0.3` and `1/3 * 3` is `1`. Only π, roots that do not come out even, and functions such as `sin` use ordinary floating point (about 15 digits). An answer that is not shown in full has `≈` before it and 10 digits. Calc keeps count of how far off such a number can be. When nothing certain is left, as in `sqrt(2)^2 - 2`, it says so and shows neither 0 nor a leftover.
 
 A point is always the decimal sign. A comma is taken when it can only mean one thing: `12,5`, `0,125`, `1,234.5`, `1,234,567`. `1,500` could be 1.5 or 1500 and is refused.
 
 ### Lines
 `+ - * / ^ ( )`, also `× · ÷ − ² ³`, `%`, `pi`, `sqrt abs round ln log exp sin cos tan asin acos atan`, and `to`, `in` or `->` for a conversion at the end.
 
-A unit belongs to the number before it: `12.5 kW / 230 V` is `(12.5 kW) / (230 V)`. Refused as unclear: `1/2 in` (half an inch, or 1 per 2 inches?), `6/2(1+2)`, `W/m K`, `200 + 10%`.
+A unit belongs to the number before it: `12.5 kW / 230 V` is `(12.5 kW) / (230 V)`. Refused as unclear, each with what to write instead:
+
+- `1/2 in` (half an inch, or 1 per 2 inches?), also with `-1/2 in`, `(1+2)/4 m`, `pi/4 m`
+- `230 V^2` ((230 V)², or 230 times V²?); only lengths and times are taken as typed: `5 m^2`, `9.81 m/s^2`
+- `2:30` (a time, or a division?)
+- `6/2(1+2)`, `W/m K`, `5 ft in`, `200 + 10%`, `200 + 10%/2`
 
 ### Units
 Each unit is an exact fraction of the base units metre, kilogram, second, ampere and kelvin, plus three that keep apart what plain dimensions confuse:
 
 - **Angle** (base: degree). `sin(30)` is refused; `sin(30°)` is `0.5`. `50 Hz to rpm` is refused, because Hz does not say what goes round. Where a length or a mass is involved, an angle counts as radians: `20 N·m * 1500 rpm` is 3.14 kW.
-- **Apparent power.** VA is not W. `5 kVA to kW` is refused and asks for a power factor: `5 kVA * 0.9 pf` is 4.5 kW. For anything that is not a power or an energy this difference is dropped: `5 kVA / 230 V` is in A.
-- **Temperature points.** `20 °C` is a point on a scale, 5 K is a difference. Two points can be subtracted; adding or multiplying them is refused.
+- **Apparent power.** VA is not W. `5 kVA to kW` is refused and asks for a power factor: `5 kVA * 0.9 pf` is 4.5 kW. For a current or a voltage this difference is dropped: `5 kVA / 230 V` is in A. A power factor (`pf`) is above 0 and at most 1, and has to go in the right way: `5 kW / (230 V * 0.9 pf)` is a current, while `5 kW * 0.9 pf / 230 V` and `5 kVA * 0.9 pf / 230 V` would be too small and are refused.
+- **Temperature points.** `20 °C` is a point on a scale, 5 K is a difference. Two points can be subtracted; adding or multiplying them is refused. `300 K to °C` is a point; a sum or a multiple of kelvins is a difference and stays in K.
 
-Capital letters count (`mW`, `MW`). A wrong capital is forgiven when only one unit can be meant (`kw`, `kwh`); otherwise Calc asks. `gal`, `ton` and `cal` have more than one meaning and are refused with the names to use. `hp` is 745.69987… W, `PS` 735.49875 W.
+Capital letters count (`mW`, `MW`). A wrong capital is forgiven when only one unit can be meant (`kw`, `kwh`); otherwise Calc asks. M is never taken for m, nor P for p, where that would turn a million into a thousandth: `5 ML` is refused. `gal`, `ton` and `cal` have more than one meaning and are refused with the names to use. `hp` is 745.69987… W, `PS` 735.49875 W.
 
 `W / V` gives A for DC, or for AC with one phase and power factor 1. The line says so.
+
+### Fields
+Every field on the electrical pages takes a number or a small calculation. More is refused there, since nobody sees how it was read:
+
+- `1.500`, which is 1.5 here and 1500 in many countries
+- a load current worked out by hand from a power, `3 kW / 230 V`: it misses the power factor, √3 and the voltage lost on the way. Calc asks for the power itself
+- `3x16 A` as a fuse, limit or load: it means 16 A in each line, not 48 A
 
 ### History
 The last 200 lines and answers, on this Mac only. A click puts a line back, a button copies the answer. A copy goes to the clipboard like any other, so Clip keeps it.
@@ -107,7 +119,7 @@ The drop is worked out for every size as above. The answer is the smallest size 
 
 A fuse smaller than the load current is an error, since it would switch off.
 
-The allowed current is typed per size, from the cable maker or the local rules, for the way this cable is laid. Such a value counts only for the same kind of circuit, metal, laying and temperature it was typed for. Without one, the answer says "not checked for heat".
+The allowed current is typed per size, from the cable maker or the local rules, for the way this cable is laid. A typed value more than 3.5 times the rough heat guard (6 times below 1 mm²) is taken for a slip, such as 270 for 27, and refused. Such a value counts only for the same kind of circuit, metal, laying and temperature it was typed for. Without one, the answer says "not checked for heat".
 
 **Rough heat guard.** From the heat balance of a round wire, the current for the same warming grows with about the 0.625th power of the area. With factors chosen to stay below usual published values for cables in insulated walls:
 

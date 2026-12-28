@@ -34,7 +34,7 @@ public enum Calculator {
         var reader = try LineReader(text)
         let (v, target) = try reader.line()
         guard target == nil else { throw CalcError("Only a number and a unit fit here.") }
-        guard !v.isPoint, v.kind == .none, !v.isPercent, let plain else { return (v.reduced, reader.used) }
+        guard !v.isPoint, v.kind == .none, !v.isPercent, let plain else { return (try v.settled, reader.used) }
         return (Value(try v.number * plain.size, plain.kind), reader.used)
     }
 }
@@ -52,10 +52,23 @@ struct Value: Sendable {
     var isDifference = false
     /// Written with %.
     var isPercent = false
+    /// A power factor went into it, and it is not settled yet that it went in the right way.
+    var usesFactor = false
 
     init(_ number: Number, _ kind: Kind = .none, units: [UnitPower] = []) { self.number = number; self.kind = kind; self.units = units }
 
-    /// Angle counts as radians where a length or mass is involved, and apparent power matters only for power and energy.
+    /// `reduced`, but a power factor must have gone in the right way: a current is W / (V · pf) or VA / V, never W · pf / V.
+    var settled: Value {
+        get throws {
+            if usesFactor, kind.apparent == 0, kind.A != 0 { throw Self.factorError }
+            var v = reduced
+            if kind.apparent != 0, v.kind.apparent == 0 { v.usesFactor = false }
+            return v
+        }
+    }
+    static let factorError = CalcError("The power factor is in the wrong place. For a current write 5 kW / (230 V * 0.9 pf), or 5 kVA / 230 V.")
+
+    /// Angle counts as radians where a length or mass is involved. VA over V is a current like any other, and VA over A a voltage.
     var reduced: Value {
         var v = self
         if kind.angle != 0, kind.m != 0 || kind.kg != 0 {
@@ -64,10 +77,10 @@ struct Value: Sendable {
             v.kind.angle = 0
             v.units = []
         }
-        if v.kind.apparent != 0 {
+        if v.kind.apparent == 1 {
             var rest = v.kind
             rest.apparent = 0
-            if rest != .power, rest != .energy, rest != .none { v.kind = rest; v.units = [] }
+            if rest == .current || rest == .voltage { v.kind = rest; v.units = [] }
         }
         return v
     }
@@ -149,9 +162,11 @@ struct LineReader {
                     guard c[(i + 1)...].allSatisfy(\.isWhitespace) else { throw CalcError("Calc works out one line; it does not solve equations.") }
                     i += 1
                 } else { tokens.append(.word("to")); i += x == "→" ? 1 : 2 }
-            } else if let s = ["+": "+", "-": "-", "−": "-", "–": "-", "*": "*", "×": "*", "·": "*", "⋅": "*", "∙": "*", "/": "/", "÷": "/", ":": "/", "^": "^", "(": "(", ")": ")", "√": "√"][x] as Character? {
+            } else if let s = ["+": "+", "-": "-", "−": "-", "–": "-", "*": "*", "×": "*", "·": "*", "⋅": "*", "∙": "*", "/": "/", "÷": "/", "^": "^", "(": "(", ")": ")", "√": "√"][x] as Character? {
                 tokens.append(.sign(s))
                 i += 1
+            } else if x == ":" {
+                throw CalcError("“:” is not clear. For a time write 2.5 h, or 2 h + 30 min. To divide, write /.")
             } else { throw CalcError("“\(x)” does not belong in a calculation.") }
         }
         tokens.append(.end)
@@ -213,7 +228,7 @@ struct LineReader {
     }
 
     private static func add(_ x: Value, _ y: Value, minus: Bool) throws -> Value {
-        let a = x.reduced, b = y.reduced
+        let a = try x.settled, b = try y.settled
         if a.isPercent != b.isPercent { throw CalcError("Adding a percentage is not clear. Write, for example, 200 * 1.10 or 200 + 10% of 200.") }
         if a.kind != b.kind {
             if a.kind.apparent != b.kind.apparent { throw CalcError("W and VA cannot be added. The power factor lies between them: 5 kVA * 0.9 pf gives W.") }
@@ -224,7 +239,8 @@ struct LineReader {
         var out = a
         out.number = minus ? try a.number - b.number : try a.number + b.number
         out.isPercent = a.isPercent
-        out.isDifference = a.isDifference || b.isDifference
+        out.isDifference = a.kind == .temperature
+        out.usesFactor = a.usesFactor || b.usesFactor
         if a.isPoint && b.isPoint { out.isPoint = false; out.isDifference = true; out.units = [UnitPower(unit: Units.si("K"), power: 1)] }
         if b.isPoint && !a.isPoint { out.isPoint = true; out.units = b.units }
         if out.isPoint { out.isDifference = false; try checkCold(out) }
@@ -236,31 +252,40 @@ struct LineReader {
 
     static func name(_ v: Value) throws -> String { v.kind == .none ? "A plain number" : try Shown(v, in: nil).unit }
 
-    /// What the right side of a division was, to refuse what can be read in two ways.
-    private struct Part { var isBareNumber = false, startsWithNumber = false, units = 0, first = "" }
+    /// How one side of a division was written, to refuse what can be read in two ways.
+    private struct Part {
+        /// A plain number, however it was written: `1`, `-1`, `(1+2)`, `2^3`, `pi`.
+        var isPlain = false
+        /// Something stands before the units, as in `2 m` or `(2) m`.
+        var hasNumber = false
+        var units = 0
+        /// The part before the units, and the units.
+        var first = "", last = ""
+    }
 
     private mutating func product() throws -> Value {
         var (a, part) = try factor()
         var divided: Part?
         while case .sign(let s) = next, s == "*" || s == "/" {
             at += 1
-            let start = at
             let (b, right) = try factor()
             if s == "/" {
-                if part.isBareNumber, right.startsWithNumber, right.units > 0 {
-                    let unit = Self.text(tokens[(start + 1)..<at])
-                    throw CalcError("This can be read in two ways. Write (\(part.first)/\(right.first)) \(unit) or \(part.first)/(\(right.first) \(unit)).")
+                if part.isPlain, right.hasNumber, right.units > 0 {
+                    throw CalcError("This can be read in two ways. Write (\(part.first)/\(right.first)) \(right.last) or \(part.first)/(\(right.first) \(right.last)).")
                 }
                 if right.units > 1 { throw CalcError("It is not clear what is below the line. Put it in brackets, as in 5 W/(m·K).") }
                 divided = right
             } else {
                 // 5 W/m·K: is K above or below the line?
-                if let d = divided, d.units > 0, !right.startsWithNumber, right.units > 0 { throw CalcError("It is not clear what is below the line. Put it in brackets, as in 5 W/(m·K).") }
+                if let d = divided, d.units > 0, !right.hasNumber, right.units > 0 { throw CalcError("It is not clear what is below the line. Put it in brackets, as in 5 W/(m·K).") }
                 divided = nil
             }
             guard !a.isPoint, !b.isPoint else { throw Self.pointError }
             var out = Value(s == "*" ? try a.number * b.number : try a.number / b.number, a.kind + b.kind * (s == "*" ? 1 : -1), units: Value.merge(a.units, b.units, s == "*" ? 1 : -1))
-            out.isDifference = a.isDifference || b.isDifference
+            // Twice 5 K is a difference, not a point on a scale
+            out.isDifference = a.isDifference || b.isDifference || out.kind == .temperature
+            out.isPercent = s == "/" && a.isPercent && b.kind == .none && !b.isPercent
+            out.usesFactor = a.usesFactor || b.usesFactor
             try Self.checkKind(out.kind)
             a = out
             part = right
@@ -285,18 +310,16 @@ struct LineReader {
             var (v, part) = try factor()
             guard !v.isPoint else { throw Self.pointError }
             if minus { v.number = -v.number }
-            part.isBareNumber = false
+            part.first = (minus ? "-" : "+") + part.first
             return (v, part)
         }
-        var part = Part(), v: Value
+        var part = Part(hasNumber: true), v: Value
+        let start = at
         switch next {
         case .number(let n):
             at += 1
             v = Value(.exact(n))
-            part.isBareNumber = true
-            part.startsWithNumber = true
-            part.first = try Written(.exact(n)).plain
-            if next == .sign("^") { v = try raise(v); part.isBareNumber = false }
+            if next == .sign("^") { v = try raise(v) }
         case .sign("("):
             v = try bracket()
             if next == .sign("^") { v = try raise(v) }
@@ -324,18 +347,21 @@ struct LineReader {
             v = Value(.int(1))
             v = try unit(on: v)
             part.units = 1
+            part.hasNumber = false
         case .sign(let s): throw CalcError(s == ")" ? "There is nothing before “)”." : "There is nothing between the signs.")
         case .end: throw CalcError("The line is not finished.")
         }
+        let end = at
         // The units that belong to it
         while case .word(let w) = next, !isConversion {
             if w.lowercased() == "pi" || w == "π" || Self.functions.contains(w.lowercased()) { throw CalcError("Write * before \(w).") }
             if v.isPoint || v.isPercent { throw v.isPoint ? Self.pointError : CalcError("Something is missing after %, such as * or “of”.") }
-            if tokens[at - 1] == .word("in") { throw CalcError("“in” is not clear here. Write “to” for a conversion, as in 3 in to mm.") }
+            if tokens[at - 1] == .word("in") || w == "in" && part.units > 0 { throw CalcError("“in” is not clear here. Write “to” for a conversion, as in 3 in to mm.") }
             v = try unit(on: v)
             part.units += 1
-            part.isBareNumber = false
         }
+        part.isPlain = v.kind == .none && part.units == 0
+        (part.first, part.last) = (Self.text(tokens[start..<end]), Self.text(tokens[end..<at]))
         switch next {
         case .number: throw CalcError(part.units > 0 ? "Something is missing before the second number, as in 5 ft + 3 in." : "Two numbers stand next to each other. Write 1500 without a gap, or 3 + 1/2.")
         case .sign("("): throw CalcError("Write * before the bracket.")
@@ -403,8 +429,19 @@ struct LineReader {
             try Self.checkCold(out)
             return out
         }
+        var isAfterNumber = before == .sign(")"), typed = "…", alone = "(…)"
+        if case .number = before { isAfterNumber = true; typed = Self.text([before]); alone = typed }
+        // 5 m² is an area, but 230 V² is mostly meant as (230 V)²
+        if p > 1, isAfterNumber, u.kind != .length, u.kind != .time {
+            throw CalcError("This can be read in two ways. Write (\(typed) \(u.symbol))^\(p) or \(alone) * \(u.symbol)^\(p).")
+        }
+        let isFactor = u.symbol == "pf"
+        if isFactor {
+            guard isAfterNumber, p == 1, v.kind == .none, v.units.isEmpty, !v.number.isNegative, !v.number.isZero, v.number.double <= 1 else { throw CalcError("A power factor is a number above 0 and up to 1, as in 0.9 pf.") }
+        }
         var out = Value(try v.number * u.size.power(p), v.kind + u.kind * p, units: Value.merge(v.units, [UnitPower(unit: u, power: p)], 1))
         out.isDifference = v.isDifference
+        out.usesFactor = v.usesFactor || isFactor
         try Self.checkKind(out.kind)
         return out
     }
@@ -431,6 +468,7 @@ struct LineReader {
             guard abs(n) <= 9 else { throw CalcError("The units have become too complicated.") }
             var out = Value(try base.number.power(n), base.kind * n, units: n == 0 ? [] : base.units.map { UnitPower(unit: $0.unit, power: $0.power * n) })
             out.isDifference = base.isDifference
+            out.usesFactor = base.usesFactor
             try Self.checkKind(out.kind)
             return out
         }
@@ -445,10 +483,13 @@ struct LineReader {
         guard !x.isPoint else { throw pointError }
         switch name {
         case "sqrt":
-            let v = x.reduced
+            let v = try x.settled
             guard v.kind.all.allSatisfy({ $0 % 2 == 0 }) else { throw CalcError("The root of \(try Self.name(v)) has no unit.") }
             let k = Kind(m: v.kind.m / 2, kg: v.kind.kg / 2, s: v.kind.s / 2, A: v.kind.A / 2, K: v.kind.K / 2, angle: v.kind.angle / 2, apparent: v.kind.apparent / 2)
-            return Value(try v.number.root, k, units: v.units.allSatisfy { $0.power % 2 == 0 } ? v.units.map { UnitPower(unit: $0.unit, power: $0.power / 2) } : [])
+            var out = Value(try v.number.root, k, units: v.units.allSatisfy { $0.power % 2 == 0 } ? v.units.map { UnitPower(unit: $0.unit, power: $0.power / 2) } : [])
+            out.usesFactor = v.usesFactor
+            out.isDifference = k == .temperature
+            return out
         case "abs":
             var v = x
             if v.number.isNegative { v.number = -v.number }
@@ -473,6 +514,8 @@ struct LineReader {
         case "asin", "acos", "atan":
             guard x.kind == .none else { throw CalcError("\(name) takes a plain number.") }
             if name != "atan", abs(x.number.double) > 1 { throw CalcError("\(name) takes a number from −1 to 1.") }
+            // Zero comes out exact, so that it is not taken for a result nothing is known about
+            if x.number.fraction == (name == "acos" ? .one : .zero) { return Value(.int(0), .angle, units: [UnitPower(unit: Units.si("°"), power: 1)]) }
             let f: (Double) -> Double = name == "asin" ? { asin(min(1, max(-1, $0))) } : name == "acos" ? { acos(min(1, max(-1, $0))) } : { atan($0) }
             return Value(try x.number.apply { f($0) * 180 / .pi }, .angle, units: [UnitPower(unit: Units.si("°"), power: 1)])
         default:                                            // ln, log, exp
@@ -554,7 +597,8 @@ struct Shown {
     let unit: String
 
     init(_ value: Value, in target: Target?) throws {
-        let v = value.reduced
+        let v = try value.settled
+        if v.kind == Kind(apparent: -1), v.number.isNegative || v.number.double > 1 + 1e-12 { throw CalcError("A power factor is never above 1 or below 0. The W cannot be more than the VA.") }
         if let target {
             guard v.kind == target.kind else { throw try Self.mismatch(v, target) }
             if let zero = target.zero {
@@ -585,7 +629,7 @@ struct Shown {
             return
         }
         if v.kind == Kind(kg: 1) || v.kind == .temperature { (number, unit) = (v.number, v.kind == .temperature ? "K" : "kg"); return }
-        if v.kind.apparent != 0 { throw CalcError("Watts and VA got mixed up in this line. Use pf once: 5 kVA * 0.9 pf, or 4.5 kW / 0.9 pf.") }
+        if v.kind.apparent != 0, v.kind.apparent != 1 || v.units.isEmpty { throw CalcError("Watts and VA got mixed up in this line. Use pf once: 5 kVA * 0.9 pf, or 4.5 kW / 0.9 pf.") }
         // Several units, each of another kind: km/h stays, m·mm does not
         if !v.units.isEmpty, [1, -1].allSatisfy({ side in let s = v.units.filter { $0.power.signum() == side }.map(\.unit.kind); return Set(s).count == s.count }) { try (number, unit) = (v.number / size(v.units), Self.name(v.units)); return }
         let k = v.kind

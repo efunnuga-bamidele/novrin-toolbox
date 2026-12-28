@@ -35,7 +35,7 @@ enum Units {
     static let named: [String: Unit] = Dictionary(entries, uniquingKeysWith: { a, _ in a })
 
     /// Names without regard to capitals, for a wrong capital that can only mean one unit.
-    static let folded: [String: Set<Unit>] = Dictionary(entries.map { ($0.0.lowercased(), [$0.1]) }, uniquingKeysWith: { $0.union($1) })
+    static let folded: [String: Set<String>] = Dictionary(entries.map { ($0.0.lowercased(), [$0.0]) }, uniquingKeysWith: { $0.union($1) })
 
     /// Names with more than one meaning, and what to write instead.
     static let unclear: [String: String] = [
@@ -112,10 +112,20 @@ enum Units {
         if let why = unclear[low] { throw CalcError(why) }
         // One letter alone is forgiven only where nothing else is near: "a" for A, but not "M" for m
         if name.count > 1 || ["v", "w", "a"].contains(name), let close = folded[low] {
-            if close.count == 1 { return close.first! }
-            throw CalcError("“\(name)” is not clear. Write \(close.map(\.symbol).sorted().joined(separator: " or ")).")
+            let units = Set(close.map(si))
+            if let wrong = close.first(where: { swapsPrefix(name, $0) }) {
+                throw CalcError("“\(name)” is not clear. " + (wrong.lowercased().hasPrefix("m") ? "Capital M is a million, small m a thousandth. " : "Capital P is not in Calc, small p is a millionth of a millionth. ") + "Write \(units.map(\.symbol).sorted().joined(separator: " or ")) if you mean that.")
+            }
+            if units.count == 1 { return units.first! }
+            throw CalcError("“\(name)” is not clear. Write \(units.map(\.symbol).sorted().joined(separator: " or ")).")
         }
         throw CalcError("“\(name)” is not a unit or function that Calc knows.")
+    }
+
+    /// Whether taking `known` for `typed` would turn mega into milli, or peta into pico, or back.
+    private static func swapsPrefix(_ typed: String, _ known: String) -> Bool {
+        guard let a = typed.first, let b = known.first, a != b, ["m", "p"].contains(known.lowercased().first), let whole = named[String(known.dropFirst())] else { return false }
+        return whole.kind == si(known).kind
     }
 
     static func si(_ symbol: String) -> Unit { named[symbol]! }

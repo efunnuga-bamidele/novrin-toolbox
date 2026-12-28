@@ -165,7 +165,7 @@ struct Written: Equatable, Sendable {
             if let all = Written.all(f) { (plain, isRounded) = (all, false) } else { (plain, isRounded) = (Written.rounded(f, most), true) }
         case .near(let x, let off):
             isRounded = true
-            guard abs(x) > off else { plain = "0"; return }
+            guard abs(x) > off else { throw CalcError("This cannot be worked out closely enough: its parts nearly cancel, or a function is at its edge.") }
             // Only digits that can be trusted
             let good = Int(log10(abs(x) / off).rounded(.down))
             guard good >= 3 else { throw CalcError("Too little is left of this result to show it. The numbers in it are nearly equal.") }
