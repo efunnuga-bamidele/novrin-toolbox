@@ -22,9 +22,9 @@ public enum Calculator {
         func with(_ s: String) -> String { shown.unit.isEmpty ? s : ["°", "%"].contains(shown.unit) ? s + shown.unit : s + " " + shown.unit }
         var note: String?
         let kind = value.reduced.kind, words = reader.used
-        if kind == .current, target == nil || target!.kind == .current, words.contains(where: { $0.kind == .power }), words.contains(where: { $0.kind == .voltage }),
+        if kind == .current, target == nil || target!.kind == .current, words.contains(where: { $0.kind.kg != 0 && $0.kind.A == 0 }), words.contains(where: { $0.kind == .voltage }),
            !words.contains(where: { $0.kind.apparent != 0 }) {
-            note = "Right for DC, or for one phase with a power factor of 1."
+            note = "For AC, the power factor belongs below the line too, and for three phases √3."
         } else if words.contains(where: { $0.symbol == "hp" }) { note = "hp: 745.7 W. The metric horsepower, PS, is 735.5 W." }
         return Answer(text: (written.isRounded ? "≈ " : "") + with(written.pretty), copy: with(written.plain), note: note)
     }
@@ -34,7 +34,8 @@ public enum Calculator {
         var reader = try LineReader(text)
         let (v, target) = try reader.line()
         guard target == nil else { throw CalcError("Only a number and a unit fit here.") }
-        guard !v.isPoint, v.kind == .none, !v.isPercent, let plain else { return (try v.settled, reader.used) }
+        // Only what was typed without any unit: 400 V/230 V is not 1.74 V
+        guard !v.isPoint, v.kind == .none, !v.isPercent, reader.used.isEmpty, let plain else { return (try v.settled, reader.used) }
         return (Value(try v.number * plain.size, plain.kind), reader.used)
     }
 }
@@ -104,6 +105,8 @@ struct LineReader {
     private var tokens: [Token] = []
     private var at = 0
     private var depth = 0
+    /// Brackets and powers inside each other, few enough for the smallest stack.
+    private static let deepest = 15
     /// Every unit that appeared.
     private(set) var used: [Unit] = []
 
@@ -286,6 +289,8 @@ struct LineReader {
             out.isDifference = a.isDifference || b.isDifference || out.kind == .temperature
             out.isPercent = s == "/" && a.isPercent && b.kind == .none && !b.isPercent
             out.usesFactor = a.usesFactor || b.usesFactor
+            // At once, before a square or a division hides the current
+            if out.usesFactor, out.kind.apparent == 0, out.kind.A != 0 { throw Value.factorError }
             try Self.checkKind(out.kind)
             a = out
             part = right
@@ -373,7 +378,7 @@ struct LineReader {
 
     private mutating func bracket() throws -> Value {
         depth += 1
-        guard depth < 40 else { throw CalcError("There are too many brackets.") }
+        guard depth <= Self.deepest else { throw CalcError("There are too many brackets.") }
         at += 1
         let v = try sum()
         if isConversion { throw CalcError("A conversion can only stand at the end of the line.") }
@@ -455,7 +460,12 @@ struct LineReader {
         case .number(let n):
             at += 1
             e = Value(.exact(n))
-            if next == .sign("^") { e = try raise(e) }
+            if next == .sign("^") {
+                depth += 1
+                guard depth <= Self.deepest else { throw CalcError("There are too many powers.") }
+                e = try raise(e)
+                depth -= 1
+            }
         case .sign("("): e = try bracket()
         default: throw CalcError("A number is missing after ^.")
         }

@@ -41,14 +41,15 @@ Each unit is an exact fraction of the base units metre, kilogram, second, ampere
 
 Capital letters count (`mW`, `MW`). A wrong capital is forgiven when only one unit can be meant (`kw`, `kwh`); otherwise Calc asks. M is never taken for m, nor P for p, where that would turn a million into a thousandth: `5 ML` is refused. `gal`, `ton` and `cal` have more than one meaning and are refused with the names to use. `hp` is 745.69987… W, `PS` 735.49875 W.
 
-`W / V` gives A for DC, or for AC with one phase and power factor 1. The line says so.
+`W / V` gives A for DC. For AC the power factor belongs below the line too, and √3 for three phases. The line says so. Brackets and powers can be 15 deep.
 
 ### Fields
 Every field on the electrical pages takes a number or a small calculation. More is refused there, since nobody sees how it was read:
 
-- `1.500`, which is 1.5 here and 1500 in many countries
+- `1.500` and `2.225 W`, which are 1.5 and 2.225 here and 1500 and 2225 in many countries; `0.125` and `1.525 kW` are clear
+- `24/7`, `400/230` or `8 h/day`, which are not meant as divisions
 - a load current worked out by hand from a power, `3 kW / 230 V`: it misses the power factor, √3 and the voltage lost on the way. Calc asks for the power itself
-- `3x16 A` as a fuse, limit or load: it means 16 A in each line, not 48 A
+- `3x16 A` as a fuse, limit or load, and `3x400 V` as a voltage: they mean 16 A in each line and 400 V, not 48 A and 1200 V. Voltage, fuse and allowed current take one number and nothing to work out
 
 ### History
 The last 200 lines and answers, on this Mac only. A click puts a line back, a button copies the answer. A copy goes to the clipboard like any other, so Clip keeps it.
@@ -115,7 +116,7 @@ Sizes: 0.5 to 630 mm² (aluminium from 10), or AWG 18 to 1000 kcmil (aluminium f
 The drop is worked out for every size as above. The answer is the smallest size that
 
 1. keeps the drop at or below the percentage the user allows (starts at 3 %), and
-2. carries the current: if the user typed the allowed current of that size, it must be at least the fuse, or the load current when no fuse was typed. If not, the rough heat guard has to pass.
+2. carries the current: if the user typed the allowed current of that size, it must be at least the fuse, or the load current when no fuse was typed. If not, the rough heat guard has to pass, and no thicker size may be too small by the user's own number.
 
 A fuse smaller than the load current is an error, since it would switch off.
 

@@ -112,22 +112,34 @@ public struct LoadForm: Codable, Equatable, Sendable {
 public enum Field {
     static func isEmpty(_ s: String) -> Bool { s.allSatisfy(\.isWhitespace) }
 
-    /// `1.500` is 1.5 here and 1500 in many countries. In a field nobody would see which one was taken.
+    /// `1.500 W` is 1.5 W here and 1500 W in many countries. In a field nobody would see which one was taken.
+    /// Three decimals are fine after a 0 and with a prefix: `0.125`, `1.525 kW`.
     private static func checkDots(_ s: String) throws {
-        for n in s.split(whereSeparator: { !($0.isASCII && $0.isNumber || $0 == "." || $0 == ",") }) {
+        var rest = s[...]
+        func isPart(_ c: Character) -> Bool { c.isASCII && c.isNumber || c == "." || c == "," }
+        while let start = rest.firstIndex(where: isPart) {
+            let n = rest[start...].prefix(while: isPart)
+            rest = rest[n.endIndex...]
             let p = n.split(separator: ".", omittingEmptySubsequences: false)
-            guard p.count == 2, (1...3).contains(p[0].count), !p[0].hasPrefix("0"), !p[0].contains(","), p[1].count == 3, p[1].last == "0", !p[1].contains(",") else { continue }
-            throw CalcError("“\(n)” is not clear. Write \(p[0])\(p[1]), or \((try? Written(.exact(Fraction(decimal: String(n)))).plain) ?? "") with fewer zeros.")
+            guard p.count == 2, (1...3).contains(p[0].count), !p[0].hasPrefix("0"), !n.contains(","), p[1].count == 3 else { continue }
+            let unit = rest.drop(while: \.isWhitespace)
+            if p[1].last != "0", unit.count > 1, ["k", "M", "G"].contains(unit.first) { continue }
+            throw CalcError("“\(n)” is not clear. Write \(p[0])\(p[1]), or \(p[1].last == "0" ? "\(try Written(.exact(Fraction(decimal: String(n)))).plain) with fewer zeros" : "\(n)0 if the point is a decimal point").")
         }
     }
     private static func quantity(_ s: String, plain: String?) throws -> (value: Value, used: [Unit]) {
         try checkDots(s)
-        return try Calculator.quantity(s, plain: plain.map(Units.si))
+        let out = try Calculator.quantity(s, plain: plain.map(Units.si))
+        // 24/7, 8-17, 400/230: not meant as a calculation
+        if out.used.isEmpty, !out.value.isPercent, s.drop(while: \.isWhitespace).dropFirst().contains(where: { "/÷-−–".contains($0) }) { throw CalcError("“\(s.trimmingCharacters(in: .whitespaces))” is not clear here. Write one number.") }
+        return out
     }
-    /// `3x16 A` is what a fuse for three phases is called. It is 16 A in each line, not 48 A.
-    private static func checkLines(_ name: String, _ s: String) throws {
-        if s.contains(where: { "xX×".contains($0) }) { throw CalcError("\(name): write the current of one line, as in 16 A\(name == "Load" ? ", or the whole power, as in 3 kW" : "").") }
+    /// `3x16 A` is what a fuse for three phases is called, `3x400 V` a supply. They mean 16 A in each line and 400 V, not 48 A and 1200 V.
+    private static func checkSingle(_ name: String, _ s: String, _ signs: String, _ advice: String) throws {
+        if s.contains(where: { signs.contains($0) }) { throw CalcError("\(name): write \(advice).") }
     }
+    private static let anySign = "xX×*·⋅∙/÷:+-−–^√()"
+    private static let oneLine = "the current of one line, as in 16 A"
 
     private static func read(_ name: String, _ text: String, plain: String?, _ kind: Kind, _ range: ClosedRange<Double>, _ unit: String, per: Double = 1) throws -> Double {
         guard !isEmpty(text) else { throw CalcError("\(name): this is empty.") }
@@ -145,10 +157,10 @@ public enum Field {
         return x
     }
 
-    public static func voltage(_ s: String) throws -> Double { try read("Voltage", s, plain: "V", .voltage, 1...1500, "V") }
+    public static func voltage(_ s: String) throws -> Double { try checkSingle("Voltage", s, anySign, "one number, as in 230 V or 400 V"); return try read("Voltage", s, plain: "V", .voltage, 1...1500, "V") }
     public static func length(_ s: String) throws -> Double { try read("Length", s, plain: "m", .length, 0.01...10_000, "m") }
-    public static func limit(_ s: String) throws -> Double { try checkLines("Allowed current", s); return try read("Allowed current", s, plain: "A", .current, 0.1...10_000, "A") }
-    public static func fuse(_ s: String) throws -> Double? { try checkLines("Fuse", s); return isEmpty(s) ? nil : try read("Fuse", s, plain: "A", .current, 0.1...10_000, "A") }
+    public static func limit(_ s: String) throws -> Double { try checkSingle("Allowed current", s, anySign, oneLine); return try read("Allowed current", s, plain: "A", .current, 0.1...10_000, "A") }
+    public static func fuse(_ s: String) throws -> Double? { try checkSingle("Fuse", s, anySign, oneLine); return isEmpty(s) ? nil : try read("Fuse", s, plain: "A", .current, 0.1...10_000, "A") }
     public static func hours(_ s: String) throws -> Double { try read("Hours a day", s, plain: "h", .time, 0...24, "h", per: 3600) }
 
     public static func power(_ s: String) throws -> Double {
@@ -167,6 +179,8 @@ public enum Field {
         do {
             let v = try quantity(s, plain: nil).value
             guard v.kind == .none else { throw CalcError("this needs a percentage.") }
+            // 3 * 40% is not 1.2 %
+            if !v.isPercent, s.contains("%") { throw CalcError("write one percentage, as in 80 %.") }
             // Is 1 one percent, or everything?
             if !v.isPercent, v.number.double <= 1 { throw CalcError("add %, as in 80 %.") }
             return try check(v.isPercent ? (v.number * .int(100)).double : v.number.double, range, "%")
@@ -199,7 +213,7 @@ public enum Field {
 
     public static func load(_ s: String, isDC: Bool) throws -> Load {
         guard !isEmpty(s) else { throw CalcError("Load: this is empty.") }
-        try checkLines("Load", s)
+        try checkSingle("Load", s, "xX×", oneLine + ", or the whole power, as in 3 kW")
         if usesHorsepower(s) { throw horsepower("Load") }
         do {
             let (v, used) = try quantity(s, plain: nil), x = v.number.double

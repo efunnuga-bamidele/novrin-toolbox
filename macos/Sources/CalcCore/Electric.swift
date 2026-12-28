@@ -93,8 +93,10 @@ public struct DropQuestion: Equatable, Sendable {
         if circuit == .dc { return one(1) }
         if let powerFactor { return one(powerFactor) }
         var worst: Drop?
-        for step in 80...100 {
-            guard let d = one(Double(step) / 100) else { return nil }
+        // Even steps of the angle, not of the factor: near 1 the drop changes fast
+        let steps = 200, widest = acos(0.8)
+        for step in 0...steps {
+            guard let d = one(step == steps ? 0.8 : cos(widest * Double(step) / Double(steps))) else { return nil }
             if worst == nil || d.volts > worst!.volts { worst = d }
         }
         return worst
@@ -162,7 +164,7 @@ public struct SizeAnswer: Equatable, Sendable {
 
     /// `allowed` gives the user's own limit of a size, in amperes.
     public init(_ q: DropQuestion, sizes: [WireSize], percent: Double, fuse: Double?, allowed: (WireSize) -> Double?) throws {
-        rows = sizes.map { size in
+        var rows = sizes.map { size in
             let d = q.drop(area: size.area)
             var heat = SizeRow.Heat.doubtful
             if let d {
@@ -172,6 +174,11 @@ public struct SizeAnswer: Equatable, Sendable {
             }
             return SizeRow(size: size, drop: d, keepsDrop: d.map { $0.percent <= percent } ?? false, heat: heat)
         }
+        // Where a thicker one is too small by the user's own number, a thinner one is not offered
+        if let last = rows.lastIndex(where: { if case .tooSmall = $0.heat { true } else { false } }) {
+            for i in 0..<last where rows[i].heat == .unchecked { rows[i] = SizeRow(size: rows[i].size, drop: rows[i].drop, keepsDrop: rows[i].keepsDrop, heat: .doubtful) }
+        }
+        self.rows = rows
         if let fuse, let d = best?.drop ?? rows.last(where: { $0.drop != nil })?.drop, d.current > fuse {
             throw CalcError("The load takes \(Rounded.up(d.current)) A, more than this fuse. The fuse would switch off.")
         }
